@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+:root {
+  --bg-navy: #0A1622;
+  --card-navy: #132538;
+  --gold-primary: #D4AF37;
+  --gold-bright: #FDE047;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: #0A1622;
+  color: #f1f5f9;
+}
+
+body {
+  background-color: #0A1622;
+  color: #f1f5f9;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+}
+
+/* Warna sorotan (highlight) saat pengunjung memblok teks */
+::selection {
+  background-color: #D4AF37;
+  color: #0A1622;
+}
+
+/* Tampilan scrollbar kustom bertema Navy & Gold */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #071019;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e3a5f;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #D4AF37;
+}
