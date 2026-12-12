@@ -3,9 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight, Flame, Clock, Award } from "lucide-react";
+import { canCreateArticle, getStoredUser } from "@/lib/auth";
+import { fetchPublicArticles } from "@/lib/api";
 
 export interface HeroSlide {
-  id: number;
+  id: string | number;
   slug: string;
   title: string;
   excerpt: string;
@@ -18,10 +20,10 @@ export interface HeroSlide {
 export const defaultHeroSlides: HeroSlide[] = [
   {
     id: 1,
-    slug: "gta-vi-rilis-trailer-baru",
+    slug: "gta-vi-rilis-trailer-baru-vice-city",
     title: "GTA VI Rilis Trailer Baru: Peta Vice City Terkonfirmasi Dua Kali Lebih Luas",
     excerpt:
-      "Rockstar Games memamerkan detail cuaca dinamis, kerapatan NPC, dan eksplorasi area rawa Leonida yang masif.",
+      "Rockstar Games memamerkan detail grafis generasi terbaru beserta mekanik cuaca dinamis yang memengaruhi gameplay secara real-time.",
     category: "GAMING",
     author: "Redaksi Intense",
     coverImage:
@@ -38,38 +40,63 @@ export const defaultHeroSlides: HeroSlide[] = [
     author: "Izzan",
     coverImage:
       "https://images.unsplash.com/photo-1538481199705-c710c4e965fc?auto=format&fit=crop&w=1400&q=80",
-    editorScore: 9.8,
+    editorScore: 9.5,
   },
   {
     id: 3,
-    slug: "handheld-pc-gaming-terbaik-akhir-tahun",
-    title: "Perbandingan Handheld PC Gaming Terbaik Akhir Tahun: Steam Deck OLED vs ROG Ally X",
+    slug: "benchmark-gpu-generasi-baru-ray-tracing",
+    title: "Benchmark GPU Generasi Baru: Performa Ray Tracing Melonjak 45%",
     excerpt:
-      "Uji daya tahan baterai, suhu layar, dan performa FPS game AAA terbaru di dua konsol genggam paling populer.",
+      "Pengujian sintetis dan game AAA resolusi 4K menunjukkan efisiensi daya baru yang jauh lebih dingin dibanding seri sebelumnya.",
     category: "TECH",
-    author: "Redaksi Intense",
+    author: "Izzan",
     coverImage:
-      "https://images.unsplash.com/photo-1593305841991-05c297ba4575?auto=format&fit=crop&w=1400&q=80",
-    editorScore: 9.0,
+      "https://images.unsplash.com/photo-1591488320449-011701bb6704?auto=format&fit=crop&w=1200&q=80",
+    editorScore: 8.9,
   },
 ];
 
-export default function HeroCarousel() {
-  const [slides, setSlides] = useState<HeroSlide[]>(defaultHeroSlides);
+export default function HeroCarousel({
+  initialSlides,
+}: {
+  initialSlides?: HeroSlide[];
+}) {
+  const [slides, setSlides] = useState<HeroSlide[]>(
+    initialSlides && initialSlides.length > 0 ? initialSlides : defaultHeroSlides,
+  );
   const [activeIndex, setActiveIndex] = useState(0);
+  const [canEditHero, setCanEditHero] = useState(false);
 
   useEffect(() => {
-    const saved = localStorage.getItem("intense_hero_slides");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved) as HeroSlide[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setSlides(parsed);
-        }
-      } catch {
-        // Gunakan defaultHeroSlides jika data lokal belum valid
+    const checkPermission = () => {
+      setCanEditHero(canCreateArticle(getStoredUser()));
+    };
+
+    checkPermission();
+    window.addEventListener("storage", checkPermission);
+    window.addEventListener("intense-auth-change", checkPermission);
+
+    // Try live backend hero slides first, fallback to localStorage / defaults
+    fetchPublicArticles({ hero: true }).then((items) => {
+      if (items.length > 0) {
+        const mapped: HeroSlide[] = items.slice(0, 4).map((a, idx) => ({
+          id: a.id || idx + 1,
+          slug: a.slug,
+          title: a.title,
+          excerpt: a.excerpt,
+          category: a.category,
+          author: a.author,
+          coverImage: a.image,
+          editorScore: a.editorScore,
+        }));
+        setSlides(mapped);
       }
-    }
+    });
+
+    return () => {
+      window.removeEventListener("storage", checkPermission);
+      window.removeEventListener("intense-auth-change", checkPermission);
+    };
   }, []);
 
   useEffect(() => {
@@ -103,15 +130,15 @@ export default function HeroCarousel() {
 
         {/* Badge Atas */}
         <div className="absolute top-4 left-4 right-4 flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 bg-[#D4AF37] text-[#0A1622] text-xs font-black px-3 py-1 rounded-md">
+          <span className="inline-flex items-center gap-1.5 bg-linear-to-r from-[#D4AF37] to-[#FDE047] text-[#0A1622] text-xs font-black px-3 py-1 rounded-md">
             <Flame className="w-3.5 h-3.5" />
             {currentSlide.category}
           </span>
 
-          {currentSlide.editorScore && (
+          {currentSlide.editorScore !== undefined && (
             <span className="inline-flex items-center gap-1 bg-[#0A1622]/90 border border-[#D4AF37] text-[#FDE047] text-xs font-extrabold px-2.5 py-1 rounded-md">
               <Award className="w-3.5 h-3.5" />
-              {currentSlide.editorScore.toFixed(1)}
+              {Number(currentSlide.editorScore).toFixed(1)}
             </span>
           )}
         </div>
@@ -136,7 +163,6 @@ export default function HeroCarousel() {
               </span>
             </div>
 
-            {/* Tombol Navigasi Karosel */}
             {slides.length > 1 && (
               <div className="flex items-center gap-2">
                 <button
@@ -167,12 +193,15 @@ export default function HeroCarousel() {
           <span className="text-xs font-extrabold uppercase tracking-wider text-[#D4AF37]">
             Sorotan Utama ({slides.length})
           </span>
-          <Link
-            href="/admin"
-            className="text-[11px] font-semibold text-slate-400 hover:text-[#FDE047]"
-          >
-            Atur di CMS →
-          </Link>
+
+          {canEditHero && (
+            <Link
+              href="/admin"
+              className="text-[11px] font-semibold text-slate-400 hover:text-[#FDE047] transition-colors"
+            >
+              Atur di CMS →
+            </Link>
+          )}
         </div>
 
         {slides.map((slide, idx) => {

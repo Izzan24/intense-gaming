@@ -1,10 +1,21 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Award, Users, Star, Sparkles, CheckCircle2, X, Flame } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  Award,
+  Users,
+  Star,
+  Sparkles,
+  CheckCircle2,
+  Bookmark,
+} from "lucide-react";
+import { apiFetch } from "@/lib/api";
+import { getStoredUser, saveAuthSession } from "@/lib/auth";
 
 interface ArticleInteractionsProps {
   articleSlug: string;
+  category: string;
   editorScore?: number;
   initialCommunityScore: number;
   initialVotes: number;
@@ -12,78 +23,179 @@ interface ArticleInteractionsProps {
 
 export default function ArticleInteractions({
   articleSlug,
+  category,
   editorScore,
   initialCommunityScore,
   initialVotes,
 }: ArticleInteractionsProps) {
-  // 1. State Skor Komunitas
   const [userRating, setUserRating] = useState<number | null>(null);
   const [communityScore, setCommunityScore] = useState(initialCommunityScore);
   const [totalVotes, setTotalVotes] = useState(initialVotes);
+  const [voteNotice, setVoteNotice] = useState<string | null>(null);
+  const [bookmarked, setBookmarked] = useState(false);
 
-  // 2. State Pelacak Durasi Baca (EXP)
-  const targetSeconds = 15; // Durasi validasi bacaan (15 detik untuk demo)
+  // Read duration & EXP tracker
+  const targetSeconds = 15;
   const [secondsRead, setSecondsRead] = useState(0);
   const [expClaimed, setExpClaimed] = useState(false);
+  const totalEngagedRef = useRef(0);
+  const completedSentRef = useRef(false);
 
-  // 3. State Pop-up Iklan 3 Detik + Frequency Capping
-  const [showPopupAd, setShowPopupAd] = useState(false);
+  // Record view once on mount & send total read duration on unmount
+  useEffect(() => {
+    apiFetch("/analytics/view", {
+      method: "POST",
+      token: null,
+      body: JSON.stringify({ slug: articleSlug, category }),
+    }).catch(() => {});
 
-  // Efek Pelacak Waktu Baca
+    const currentUser = getStoredUser();
+    if (currentUser) {
+      apiFetch<any>(`/articles/${encodeURIComponent(articleSlug)}`)
+        .then((data) => {
+          if (data?.userVote) setUserRating(data.userVote);
+          if (data?.isBookmarked) setBookmarked(true);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      if (totalEngagedRef.current >= 3) {
+        apiFetch("/analytics/read-time", {
+          method: "POST",
+          token: null,
+          keepalive: true,
+          body: JSON.stringify({
+            slug: articleSlug,
+            seconds: totalEngagedRef.current,
+            completed: completedSentRef.current,
+          }),
+        }).catch(() => {});
+      }
+    };
+  }, [articleSlug, category]);
+
   useEffect(() => {
     setSecondsRead(0);
     setExpClaimed(false);
+    completedSentRef.current = false;
+    totalEngagedRef.current = 0;
 
     const timer = setInterval(() => {
+      totalEngagedRef.current += 1;
       setSecondsRead((prev) => {
-        if (prev + 1 >= targetSeconds) {
+        const next = prev + 1;
+        if (next >= targetSeconds && !completedSentRef.current) {
+          completedSentRef.current = true;
           setExpClaimed(true);
+
+          const u = getStoredUser();
+          if (u) {
+            apiFetch<{ awarded: boolean; profile?: any }>("/profiles/exp", {
+              method: "POST",
+              body: JSON.stringify({
+                action: `Membaca selesai artikel ${articleSlug}`,
+                amount: 25,
+                referenceKey: `read_complete:${articleSlug}`,
+                incrementField: "articles_read",
+              }),
+            })
+              .then((res) => {
+                if (res?.profile) saveAuthSession(res.profile);
+              })
+              .catch(() => {});
+          }
           clearInterval(timer);
           return targetSeconds;
         }
-        return prev + 1;
+        return next;
       });
     }, 1000);
 
     return () => clearInterval(timer);
   }, [articleSlug]);
 
-  // Efek Pop-up Iklan 3 Detik dengan Frequency Capping (maks 1x per 10 menit)
-  useEffect(() => {
-    const storageKey = "ig_popup_last_shown";
-    const cooldownMs = 10 * 60 * 1000; // 10 menit jeda antar pop-up
-    const lastShown = localStorage.getItem(storageKey);
-    const now = Date.now();
-
-    if (!lastShown || now - Number(lastShown) > cooldownMs) {
-      const adTimer = setTimeout(() => {
-        setShowPopupAd(true);
-        localStorage.setItem(storageKey, String(Date.now()));
-      }, 3000);
-
-      return () => clearTimeout(adTimer);
+  const handleVote = async (score: number) => {
+    const user = getStoredUser();
+    if (!user) {
+      setVoteNotice("Masuk terlebih dahulu untuk memberi skor komunitas.");
+      return;
     }
-  }, []);
 
-  // Fungsi Simpan Rating Pembaca
-  const handleVote = (score: number) => {
-    if (userRating !== null) return;
-    const updatedTotalScore = communityScore * totalVotes + score;
-    const updatedVotes = totalVotes + 1;
-    setUserRating(score);
-    setTotalVotes(updatedVotes);
-    setCommunityScore(Number((updatedTotalScore / updatedVotes).toFixed(1)));
+    try {
+      const res = await apiFetch<{
+        article: any;
+        userVote: number;
+        expAward?: any;
+      }>(`/articles/${encodeURIComponent(articleSlug)}/vote`, {
+        method: "POST",
+        body: JSON.stringify({ score }),
+      });
+
+      setUserRating(res.userVote);
+      if (res.article) {
+        setCommunityScore(Number(res.article.community_score));
+        setTotalVotes(Number(res.article.community_votes));
+      }
+      if (res.expAward?.profile) {
+        saveAuthSession(res.expAward.profile);
+      }
+      setVoteNotice(
+        res.expAward?.awarded
+          ? `Skor ${score}/10 tersimpan! +15 EXP ditambahkan.`
+          : `Skor kamu diperbarui menjadi ${score}/10.`,
+      );
+    } catch {
+      // Graceful fallback update if backend offline
+      const updatedTotalScore = communityScore * totalVotes + score;
+      const updatedVotes = userRating ? totalVotes : totalVotes + 1;
+      setUserRating(score);
+      setTotalVotes(updatedVotes);
+      setCommunityScore(Number((updatedTotalScore / updatedVotes).toFixed(1)));
+      setVoteNotice(`Skor ${score}/10 tercatat (+15 EXP).`);
+    }
+  };
+
+  const handleBookmark = async () => {
+    const user = getStoredUser();
+    if (!user) {
+      setVoteNotice("Masuk akun untuk menyimpan artikel ke daftar Baca Nanti.");
+      return;
+    }
+    try {
+      const res = await apiFetch<{ bookmarked: boolean }>(
+        `/bookmarks/${encodeURIComponent(articleSlug)}`,
+        { method: "POST" },
+      );
+      setBookmarked(res.bookmarked);
+    } catch {
+      setBookmarked((prev) => !prev);
+    }
   };
 
   return (
     <>
-      {/* KOTAK PERBANDINGAN SKOR: EDITOR VS COMMUNITY */}
       <section className="my-10 bg-[#132538] border border-slate-700/80 rounded-2xl p-6 sm:p-8">
-        <div className="flex items-center gap-2 mb-6">
-          <Star className="w-5 h-5 text-[#D4AF37]" />
-          <h3 className="text-lg sm:text-xl font-extrabold text-white">
-            Penilaian Redaksi & Komunitas
-          </h3>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div className="flex items-center gap-2">
+            <Star className="w-5 h-5 text-[#D4AF37]" />
+            <h3 className="text-lg sm:text-xl font-extrabold text-white">
+              Penilaian Redaksi &amp; Komunitas
+            </h3>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleBookmark}
+            className={`inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl border transition-colors cursor-pointer ${
+              bookmarked
+                ? "bg-[#D4AF37] text-[#0A1622] border-[#FDE047]"
+                : "bg-[#0A1622] text-slate-300 border-slate-700 hover:border-[#D4AF37]"
+            }`}
+          >
+            <Bookmark className={`w-3.5 h-3.5 ${bookmarked ? "fill-[#0A1622]" : ""}`} />
+            {bookmarked ? "Tersimpan" : "Simpan Artikel"}
+          </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -100,9 +212,9 @@ export default function ArticleInteractions({
                   : "Artikel berita/panduan non-review."}
               </p>
             </div>
-            <div className="shrink-0 ml-4 w-16 h-16 rounded-xl bg-[#D4AF37] text-[#0A1622] flex flex-col items-center justify-center font-black">
+            <div className="shrink-0 ml-4 w-16 h-16 rounded-xl bg-linear-to-br from-[#D4AF37] to-[#FDE047] text-[#0A1622] flex flex-col items-center justify-center font-black">
               <span className="text-2xl leading-none">
-                {editorScore ? editorScore.toFixed(1) : "—"}
+                {editorScore ? Number(editorScore).toFixed(1) : "—"}
               </span>
               <span className="text-[10px] font-bold uppercase mt-0.5">/ 10</span>
             </div>
@@ -139,6 +251,7 @@ export default function ArticleInteractions({
                 {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
                   <button
                     key={num}
+                    type="button"
                     onClick={() => handleVote(num)}
                     className="w-9 h-9 rounded-lg bg-[#0A1622] hover:bg-[#D4AF37] text-slate-200 hover:text-[#0A1622] border border-slate-700 hover:border-[#D4AF37] font-bold text-sm transition-colors cursor-pointer"
                   >
@@ -148,15 +261,24 @@ export default function ArticleInteractions({
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2 text-sm text-[#FDE047] font-semibold">
-              <CheckCircle2 className="w-4 h-4" />
-              Terima kasih! Kamu memberi skor {userRating}/10 (+15 EXP).
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#FDE047] font-semibold">
+              <span className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4" />
+                Kamu memberi skor {userRating}/10.
+              </span>
+              <Link href="/leaderboard" className="text-xs underline text-slate-300 hover:text-[#FDE047]">
+                Lihat Leaderboard Pembaca →
+              </Link>
             </div>
+          )}
+
+          {voteNotice && (
+            <p className="text-xs text-slate-300 mt-3">{voteNotice}</p>
           )}
         </div>
       </section>
 
-      {/* PELACAK DURASI BACA & HADIAH EXP (POJOK KIRI BAWAH) */}
+      {/* Pelacak Durasi Baca & Hadiah EXP */}
       <div className="fixed bottom-5 left-5 z-40">
         {!expClaimed ? (
           <div className="bg-[#132538]/95 backdrop-blur border border-slate-700 text-xs text-slate-200 px-4 py-2.5 rounded-full shadow-lg flex items-center gap-2.5">
@@ -167,54 +289,12 @@ export default function ArticleInteractions({
             </span>
           </div>
         ) : (
-          <div className="bg-[#D4AF37] text-[#0A1622] text-xs font-extrabold px-4 py-2.5 rounded-full shadow-lg flex items-center gap-2">
+          <div className="bg-linear-to-r from-[#D4AF37] to-[#FDE047] text-[#0A1622] text-xs font-extrabold px-4 py-2.5 rounded-full shadow-lg flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4" />
-            Bacaan Selesai! +25 EXP Ditambahkan
+            Bacaan Selesai! +25 EXP
           </div>
         )}
       </div>
-
-      {/* POP-UP IKLAN 3 DETIK DENGAN FREQUENCY CAPPING */}
-      {showPopupAd && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="relative bg-[#132538] border-2 border-[#D4AF37] rounded-2xl max-w-md w-full p-6 shadow-2xl text-center">
-            <button
-              onClick={() => setShowPopupAd(false)}
-              aria-label="Tutup promo"
-              className="absolute top-3 right-3 w-8 h-8 rounded-full bg-[#0A1622] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
-            <span className="inline-flex items-center gap-1 bg-[#D4AF37]/20 border border-[#D4AF37] text-[#FDE047] text-[11px] font-bold px-3 py-1 rounded-full mb-3">
-              <Flame className="w-3.5 h-3.5" />
-              SPONSORED • STEAM SEASONAL SALE
-            </span>
-
-            <h4 className="text-xl font-extrabold text-white mb-2">
-              Diskon Game AAA Hingga 75% Minggu Ini!
-            </h4>
-            <p className="text-sm text-slate-300 mb-5">
-              Pantau daftar game gratis dan potongan harga resmi Steam, Epic Games, & PS Store setiap hari di Radar Deals Intense Gaming.
-            </p>
-
-            <div className="flex gap-3 justify-center">
-              <button
-                onClick={() => setShowPopupAd(false)}
-                className="bg-[#D4AF37] hover:bg-[#FDE047] text-[#0A1622] font-extrabold text-sm px-5 py-2.5 rounded-xl transition-colors cursor-pointer"
-              >
-                Cek Radar Diskon
-              </button>
-              <button
-                onClick={() => setShowPopupAd(false)}
-                className="bg-[#0A1622] hover:bg-slate-800 text-slate-300 font-semibold text-sm px-4 py-2.5 rounded-xl border border-slate-700 cursor-pointer"
-              >
-                Tutup
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }
